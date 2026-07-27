@@ -1376,58 +1376,88 @@ async function exportAnalyticsPDF() {
       printEl.appendChild(empty);
     }
 
-    // セクション3: 出店日別 売上実績（先月平均との比較）
+    // ---- セクション3: 出店カレンダー（出店者ごとの当日売上・先月平均比較） ----
     const sec3Title = document.createElement("h2");
     sec3Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
-    sec3Title.textContent = "出店日別 売上実績（出店者ごとの先月平均との比較）";
+    sec3Title.textContent = "出店カレンダー（出店者ごとの当日売上・先月平均比較）";
     printEl.appendChild(sec3Title);
 
-    const DOW_LABELS = ["日", "月", "火", "水", "木", "金", "土"];
+    // curを日付でグループ化
     const byDate = new Map();
     for (const o of cur) {
       (byDate.get(o.opening_date) || byDate.set(o.opening_date, []).get(o.opening_date)).push(o);
     }
-    const sortedDates = [...byDate.keys()].sort();
 
-    if (sortedDates.length === 0) {
+    if (cur.length === 0) {
       const empty = document.createElement("p");
       empty.style.cssText = "color:#888;";
       empty.textContent = "今月の出店記録がありません。";
       printEl.appendChild(empty);
     } else {
-      const dateTbl = document.createElement("table");
-      dateTbl.style.cssText = "width:100%;border-collapse:collapse;font-size:12px;";
-      dateTbl.innerHTML = `<thead><tr style="background:#f0f0f0;">
-        <th style="padding:8px;text-align:left;border:1px solid #ccc;white-space:nowrap;">出店日</th>
-        <th style="padding:8px;text-align:left;border:1px solid #ccc;">出店者</th>
-        <th style="padding:8px;text-align:right;border:1px solid #ccc;">当日売上</th>
-        <th style="padding:8px;text-align:right;border:1px solid #ccc;">先月平均</th>
-        <th style="padding:8px;text-align:right;border:1px solid #ccc;">差異</th>
-      </tr></thead>`;
-      const dateTbody = document.createElement("tbody");
-      for (const dateStr of sortedDates) {
-        const dayOpenings = byDate.get(dateStr);
-        const d = new Date(dateStr + "T00:00:00");
-        const dateLabel = `${m0 + 1}/${d.getDate()}（${DOW_LABELS[d.getDay()]}）`;
-        let firstRow = true;
-        for (const o of dayOpenings) {
+      const DOW_LABELS = ["日", "月", "火", "水", "木", "金", "土"];
+      const firstDow = new Date(y, m0, 1).getDay();
+      const daysInMonth = new Date(y, m0 + 1, 0).getDate();
+
+      const calTbl = document.createElement("table");
+      calTbl.style.cssText = "width:100%;border-collapse:collapse;table-layout:fixed;";
+      const thead = document.createElement("thead");
+      const htr = document.createElement("tr");
+      for (let i = 0; i < 7; i++) {
+        const th = document.createElement("th");
+        th.style.cssText = "border:1px solid #ccc;padding:5px;background:#f0f0f0;font-size:11px;" +
+          (i === 0 ? "color:#d3402f;" : i === 6 ? "color:#2563d6;" : "");
+        th.textContent = DOW_LABELS[i];
+        htr.appendChild(th);
+      }
+      thead.appendChild(htr);
+      calTbl.appendChild(thead);
+
+      const tbody = document.createElement("tbody");
+      let tr = document.createElement("tr");
+      const blankTd = () => {
+        const td = document.createElement("td");
+        td.style.cssText = "border:1px solid #ccc;background:#fafafa;";
+        return td;
+      };
+      for (let i = 0; i < firstDow; i++) tr.appendChild(blankTd());
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        if ((firstDow + d - 1) % 7 === 0 && d !== 1) { tbody.appendChild(tr); tr = document.createElement("tr"); }
+        const dateStr = ymd(y, m0, d);
+        const dow = dayOfWeek(y, m0, d);
+        const weekend = dow === 0 || dow === 6;
+        const isHoliday = state.holidays.has(dateStr) || JP_HOLIDAYS.has(dateStr) || weekend;
+        const list = byDate.get(dateStr) || [];
+
+        const td = document.createElement("td");
+        td.style.cssText = "border:1px solid #ccc;vertical-align:top;padding:4px 5px;word-break:break-word;" +
+          (isHoliday ? "background:#f4f5f7;" : "");
+        const dnum = document.createElement("div");
+        dnum.style.cssText = "font-size:11px;font-weight:700;margin-bottom:3px;";
+        dnum.textContent = d;
+        td.appendChild(dnum);
+
+        for (const o of list) {
           const pAvg = prevAvg.get(o.vendor_id);
           const pVal = pAvg ? pAvg.avg : null;
-          const diff = o.sales != null && pVal != null ? o.sales - pVal : null;
-          const tr = document.createElement("tr");
-          tr.innerHTML = `
-            <td style="padding:7px 8px;border:1px solid #ccc;white-space:nowrap;">${firstRow ? dateLabel : ""}</td>
-            <td style="padding:7px 8px;border:1px solid #ccc;">${vendorName(o.vendor_id)}</td>
-            <td style="padding:7px 8px;text-align:right;border:1px solid #ccc;">${fmtYen(o.sales)}</td>
-            <td style="padding:7px 8px;text-align:right;border:1px solid #ccc;">${fmtYen(pVal)}</td>
-            <td style="padding:7px 8px;text-align:right;border:1px solid #ccc;color:${diffColor(diff)};font-weight:600;">${fmtDiff(diff)}</td>
+          const sales = o.sales;
+          const diff = sales != null && pVal != null ? sales - pVal : null;
+
+          const box = document.createElement("div");
+          box.style.cssText = "background:#f7f8fa;border:1px solid #e4e6eb;border-radius:4px;padding:3px 5px;margin-bottom:3px;";
+          box.innerHTML = `
+            <div style="font-size:10px;font-weight:600;color:#333;margin-bottom:1px;">${vendorName(o.vendor_id)}</div>
+            <div style="font-size:11px;font-weight:700;color:#111;">${fmtYen(sales)}</div>
+            <div style="font-size:10px;font-weight:700;color:${diffColor(diff)};">${fmtDiff(diff)}</div>
           `;
-          dateTbody.appendChild(tr);
-          firstRow = false;
+          td.appendChild(box);
         }
+        tr.appendChild(td);
       }
-      dateTbl.appendChild(dateTbody);
-      printEl.appendChild(dateTbl);
+      while (tr.children.length < 7) tr.appendChild(blankTd());
+      tbody.appendChild(tr);
+      calTbl.appendChild(tbody);
+      printEl.appendChild(calTbl);
     }
 
     // print-holderパターンでオフスクリーンに配置し、子要素をキャプチャ
