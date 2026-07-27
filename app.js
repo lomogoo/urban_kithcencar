@@ -128,7 +128,7 @@ function monthRange(y, m0) {
   return { start, end };
 }
 
-const OPENING_COLS = "id, opening_date, vendor_id, fee_free, sales";
+const OPENING_COLS = "id, opening_date, vendor_id, fee_free, sales, cancelled";
 
 function normalizeOpening(row) {
   return {
@@ -136,6 +136,7 @@ function normalizeOpening(row) {
     vendor_id: row.vendor_id,
     fee_free: row.fee_free ?? false,
     sales: row.sales ?? null,
+    cancelled: row.cancelled ?? false,
   };
 }
 
@@ -171,6 +172,13 @@ async function fetchMonthOpenings(y, m0) {
 }
 
 /* ---------------- Calendar rendering ---------------- */
+/* キャンセルされた出店は枠・料金にカウントしない（表示は残す） */
+function activeCount(list) {
+  let n = 0;
+  for (const o of list) if (!o.cancelled) n++;
+  return n;
+}
+
 function statusClass(count) {
   if (count >= 3) return "s-over";
   if (count === 2) return "s-full";
@@ -221,7 +229,7 @@ function renderCalendar() {
       cell.classList.add(weekend ? "weekend" : "holiday");
       if (list.length > 0) {
         // 万一、休日でも出店登録がある場合は色付けして表示
-        cell.classList.add(statusClass(list.length));
+        cell.classList.add(statusClass(activeCount(list)));
         appendVendorTags(cell, list);
       } else {
         const tag = document.createElement("div");
@@ -230,7 +238,7 @@ function renderCalendar() {
         cell.appendChild(tag);
       }
     } else {
-      cell.classList.add(statusClass(list.length));
+      cell.classList.add(statusClass(activeCount(list)));
       appendVendorTags(cell, list);
     }
 
@@ -245,8 +253,9 @@ function appendVendorTags(cell, list) {
   wrap.className = "vendors";
   for (const o of list) {
     const t = document.createElement("div");
-    t.className = "v-tag";
+    t.className = "v-tag" + (o.cancelled ? " cancelled" : "");
     t.textContent = vendorName(o.vendor_id);
+    if (o.cancelled) t.title = "出店キャンセル";
     wrap.appendChild(t);
   }
   cell.appendChild(wrap);
@@ -296,7 +305,7 @@ function renderList() {
     const body = document.createElement("div");
     body.className = "list-body";
 
-    const statusCls = isHoliday ? "s-holiday" : statusClass(list.length);
+    const statusCls = isHoliday ? "s-holiday" : statusClass(activeCount(list));
     const badge = document.createElement("span");
     badge.className = "list-status " + statusCls;
     badge.textContent = isHoliday ? "休日" : STATUS_LABEL[statusCls];
@@ -307,8 +316,8 @@ function renderList() {
       names.className = "list-vendors";
       for (const o of list) {
         const chip = document.createElement("span");
-        chip.className = "list-vendor";
-        chip.textContent = vendorName(o.vendor_id);
+        chip.className = "list-vendor" + (o.cancelled ? " cancelled" : "");
+        chip.textContent = o.cancelled ? `${vendorName(o.vendor_id)}（キャンセル）` : vendorName(o.vendor_id);
         names.appendChild(chip);
       }
       body.appendChild(names);
@@ -383,13 +392,19 @@ function renderDayVendorList() {
   } else {
     for (const o of list) {
       const li = document.createElement("li");
-      li.className = "vendor-entry";
+      li.className = "vendor-entry" + (o.cancelled ? " cancelled" : "");
 
       const head = document.createElement("div");
       head.className = "ve-head";
       const span = document.createElement("span");
       span.className = "ve-name";
       span.textContent = vendorName(o.vendor_id);
+      if (o.cancelled) {
+        const tag = document.createElement("span");
+        tag.className = "ve-cancel-tag";
+        tag.textContent = "キャンセル";
+        span.appendChild(tag);
+      }
       const btn = document.createElement("button");
       btn.className = "remove";
       btn.textContent = "×";
@@ -398,6 +413,19 @@ function renderDayVendorList() {
       head.append(span, btn);
       li.appendChild(head);
 
+      // 出店キャンセルトグル（チェックすると請求対象から除外）
+      const cancelRow = document.createElement("label");
+      cancelRow.className = "ve-row ve-cancel";
+      const cc = document.createElement("input");
+      cc.type = "checkbox";
+      cc.className = "ve-check";
+      cc.checked = !!o.cancelled;
+      cc.addEventListener("change", () => setOpeningCancelled(o, cc.checked));
+      const cancelLabel = document.createElement("span");
+      cancelLabel.textContent = "出店をキャンセル（出店料の請求なし）";
+      cancelRow.append(cc, cancelLabel);
+      li.appendChild(cancelRow);
+
       // 出店料無料トグル（この日のこの出店者を無料にする）
       const feeRow = document.createElement("label");
       feeRow.className = "ve-row";
@@ -405,6 +433,7 @@ function renderDayVendorList() {
       cb.type = "checkbox";
       cb.className = "ve-check";
       cb.checked = !!o.fee_free;
+      cb.disabled = !!o.cancelled;
       cb.addEventListener("change", () => setOpeningFeeFree(o, cb.checked));
       const feeLabel = document.createElement("span");
       feeLabel.textContent = "この日の出店料を無料にする";
@@ -438,13 +467,29 @@ function renderDayVendorList() {
   }
 
   const hint = $("#day-hint");
-  if (list.length >= 2) {
-    hint.textContent = list.length >= 3
+  const active = activeCount(list);
+  if (active >= 2) {
+    hint.textContent = active >= 3
       ? "⚠️ 3者以上が登録されています。調整が必要です。"
       : "この日は満員（2者）です。さらに追加すると要調整になります。";
   } else {
-    hint.textContent = `あと ${2 - list.length} 枠 空いています。`;
+    hint.textContent = `あと ${2 - active} 枠 空いています。`;
   }
+}
+
+async function setOpeningCancelled(opening, checked) {
+  const prev = opening.cancelled;
+  opening.cancelled = checked;
+  const { error } = await sb.from("openings").update({ cancelled: checked }).eq("id", opening.id);
+  if (error) {
+    opening.cancelled = prev;
+    renderDayVendorList();
+    toast("更新に失敗しました：" + error.message, true);
+    return;
+  }
+  renderDayVendorList();
+  refreshCalendarViews();
+  toast(checked ? "出店をキャンセルにしました（請求対象外）" : "キャンセルを解除しました");
 }
 
 async function setOpeningFeeFree(opening, checked) {
@@ -483,7 +528,7 @@ async function addOpeningToDay() {
   const date = state.selectedDate;
   const list = state.openings[date] || [];
 
-  if (list.length >= 2) {
+  if (activeCount(list) >= 2) {
     const ok = confirm("この日は既に2者が出店しています。3者以上は「要調整」になります。追加しますか？");
     if (!ok) return;
   }
@@ -597,7 +642,9 @@ function computeFees(openingsFlat) {
   }
 
   const result = new Map();
-  for (const [vendorId, list] of byVendor) {
+  for (const [vendorId, all] of byVendor) {
+    // キャンセル分は出店回数・請求の対象外（除外して集計）
+    const list = all.filter((o) => !o.cancelled);
     list.sort((a, b) => a.opening_date.localeCompare(b.opening_date));
     const exempt = isFeeExempt(vendorName(vendorId));
     let billableSoFar = 0;
@@ -773,8 +820,8 @@ function buildPrintableCalendar() {
     }
     for (const o of list) {
       const v = document.createElement("div");
-      v.className = "pc-vendor";
-      v.textContent = vendorName(o.vendor_id); // 改行可・完全表示
+      v.className = "pc-vendor" + (o.cancelled ? " cancelled" : "");
+      v.textContent = o.cancelled ? `${vendorName(o.vendor_id)}（キャンセル）` : vendorName(o.vendor_id); // 改行可・完全表示
       td.appendChild(v);
     }
     tr.appendChild(td);
@@ -808,10 +855,12 @@ function buildPrintableList() {
     tdDate.textContent = `${m0 + 1}/${d}（${dows[dow]}）`;
     const tdStatus = document.createElement("td");
     tdStatus.className = "pl-status";
-    tdStatus.textContent = isHoliday ? "休日" : (STATUS_LABEL[statusClass(list.length)] || "");
+    tdStatus.textContent = isHoliday ? "休日" : (STATUS_LABEL[statusClass(activeCount(list))] || "");
     const tdVendors = document.createElement("td");
     tdVendors.className = "pl-vendors";
-    tdVendors.textContent = list.length ? list.map((o) => vendorName(o.vendor_id)).join("、") : (isHoliday ? "" : "出店者なし");
+    tdVendors.textContent = list.length
+      ? list.map((o) => (o.cancelled ? `${vendorName(o.vendor_id)}（キャンセル）` : vendorName(o.vendor_id))).join("、")
+      : (isHoliday ? "" : "出店者なし");
     tr.append(tdDate, tdStatus, tdVendors);
     tbody.appendChild(tr);
   }
@@ -888,30 +937,44 @@ async function exportFeesExcel() {
       .filter((r) => r.info && r.info.count > 0)
       .sort((a, b) => b.info.count - a.info.count);
 
-    const maxVisits = rows.reduce((m, r) => Math.max(m, r.info.count), 0);
-    const header = ["出店者", "出店回数"];
-    for (let i = 1; i <= maxVisits; i++) header.push(`${i}回目`);
-    header.push("出店料合計（税別）");
+    const fmtDate = (iso) => {
+      const [yy, mm, dd] = iso.split("-").map(Number);
+      return `${yy}/${mm}/${dd}`;
+    };
 
+    // A:出店者名 / B:出店日 / C:その日の出店料（税別） / D:合計請求額（税別）
+    const header = ["出店者", "出店日", "出店料（税別）", "合計請求額（税別）"];
     const aoa = [header];
+    const merges = [];
     let grandTotal = 0;
+
     for (const { v, info } of rows) {
-      const row = [v.name, info.count];
-      for (let i = 0; i < maxVisits; i++) {
-        const pv = info.perVisit[i];
-        row.push(pv ? pv.fee : "");
+      const start = aoa.length; // この出店者の最初の行
+      const visits = info.perVisit; // 出店回数分（キャンセルは除外済み・日付順）
+      visits.forEach((pv, i) => {
+        aoa.push([
+          i === 0 ? v.name : "",
+          fmtDate(pv.date),
+          pv.fee,
+          i === 0 ? info.fee : "",
+        ]);
+      });
+      // 出店者名（A列）と合計請求額（D列）は出店者ごとに縦結合
+      if (visits.length > 1) {
+        const end = start + visits.length - 1;
+        merges.push({ s: { r: start, c: 0 }, e: { r: end, c: 0 } });
+        merges.push({ s: { r: start, c: 3 }, e: { r: end, c: 3 } });
       }
-      row.push(info.fee);
       grandTotal += info.fee;
-      aoa.push(row);
     }
-    const totalRow = ["合計", rows.reduce((s, r) => s + r.info.count, 0)];
-    for (let i = 0; i < maxVisits; i++) totalRow.push("");
-    totalRow.push(grandTotal);
-    aoa.push(totalRow);
+
+    // 末尾に総合計行
+    aoa.push(["合計", "", "", grandTotal]);
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = header.map((_, i) => ({ wch: i === 0 ? 28 : 12 }));
+    ws["!merges"] = merges;
+    ws["!cols"] = [{ wch: 28 }, { wch: 14 }, { wch: 16 }, { wch: 18 }];
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `${state.feeYear}年${state.feeMonth + 1}月`);
     XLSX.writeFile(wb, `アーバンネット_出店料_${state.feeYear}年${state.feeMonth + 1}月.xlsx`);
@@ -930,15 +993,16 @@ function buildReportData() {
   const month = m0 + 1;
   const lastDay = new Date(y, m0 + 1, 0).getDate();
 
-  // 出店者が存在する日を日付順に収集
+  // 出店者が存在する日を日付順に収集（キャンセル分は出店日・台数・内訳から除外）
   const days = [];
   for (let d = 1; d <= lastDay; d++) {
     const list = state.openings[ymd(y, m0, d)] || [];
-    if (list.length === 0) continue;
+    const active = list.filter((o) => !o.cancelled);
+    if (active.length === 0) continue;
     days.push({
       d,
       dow: dayOfWeek(y, m0, d),
-      names: list.map((o) => vendorName(o.vendor_id)),
+      names: active.map((o) => vendorName(o.vendor_id)),
     });
   }
 
@@ -1024,12 +1088,13 @@ async function exportReportWord() {
     });
 
     const doc = new Document({
-      styles: { default: { document: { run: { font: FONT, size: 21 } } } },
+      // フォントサイズ（half-point）：その他=9pt(18)・宛名=11pt(22)・見出し=12pt(24)
+      styles: { default: { document: { run: { font: FONT, size: 18 } } } },
       sections: [
         {
           children: [
-            // 宛名（そのまま）
-            para("NTT都市開発株式会社　御中", { size: 28, bold: true }),
+            // 宛名（そのまま）11pt
+            para("NTT都市開発株式会社　御中", { size: 22, bold: true }),
             para(""),
             // 差出人（右寄せ・そのまま）
             para("株式会社ユーメディア", { alignment: AlignmentType.RIGHT }),
@@ -1037,10 +1102,10 @@ async function exportReportWord() {
             para("宮城県仙台市若林区土樋103", { alignment: AlignmentType.RIGHT }),
             para("営業担当：吉田陸人", { alignment: AlignmentType.RIGHT }),
             para(""),
-            // タイトル（そのまま）
+            // タイトル＝見出し（そのまま）12pt
             para("業務完了報告書", {
               alignment: AlignmentType.CENTER,
-              size: 32,
+              size: 24,
               bold: true,
               spacing: { before: 120, after: 240 },
             }),
@@ -1086,6 +1151,7 @@ async function renderAnalytics() {
   const avgByVendor = (openings) => {
     const acc = new Map(); // vendor_id -> {sum, n}
     for (const o of openings) {
+      if (o.cancelled) continue; // キャンセル分は売上分析の対象外
       if (o.sales == null) continue;
       if (!acc.has(o.vendor_id)) acc.set(o.vendor_id, { sum: 0, n: 0 });
       const a = acc.get(o.vendor_id);
@@ -1196,8 +1262,7 @@ async function exportAnalyticsPDF() {
     const pm = m0 === 0 ? 11 : m0 - 1;
     const py = m0 === 0 ? y - 1 : y;
 
-    let cur, prev;
-    [cur, prev] = await Promise.all([fetchMonthOpenings(y, m0), fetchMonthOpenings(py, pm)]);
+    const [cur, prev] = await Promise.all([fetchMonthOpenings(y, m0), fetchMonthOpenings(py, pm)]);
 
     const avgByVendor = (openings) => {
       const acc = new Map();
@@ -1223,40 +1288,6 @@ async function exportAnalyticsPDF() {
     const curOverall = overall(curAvg);
     const prevOverall = overall(prevAvg);
 
-    await loadScript(CDN.jspdf);
-    const { jsPDF } = window.jspdf;
-    const doc = new jsPDF({ orientation: "p", unit: "mm", format: "a4" });
-
-    // フォント設定（latin文字は標準フォントで代替、日本語はUnicode埋め込みが必要なため
-    // html要素のキャプチャ方式ではなくjsPDF autoTableで描画）
-    // jsPDF標準フォントは日本語非対応なので、テキストをcanvasに描画してから埋め込む方式を使う
-
-    const PW = doc.internal.pageSize.getWidth();   // 210mm
-    const PH = doc.internal.pageSize.getHeight();  // 297mm
-    const ML = 14, MR = 14, MT = 14;
-    const CW = PW - ML - MR;
-
-    // ---- ヘルパー: キャンバスにテキストを描いてPDFに画像として追加 ----
-    let curY = MT;
-
-    const addTextBlock = (() => {
-      // オフスクリーンキャンバスにテキストを描画してdoc.addImageで埋め込む
-      // 各ブロックはHTMLdivとして作成しhtml2canvasでラスタライズ
-      return null; // 下記の直接描画方式に置き換え
-    })();
-
-    // html2canvasを使い、分析UIセクションのコンテンツを描画する
-    // まず分析結果の専用printableHTMLを組み立てる
-    await loadScript(CDN.html2canvas);
-
-    const printEl = document.createElement("div");
-    printEl.style.cssText = `
-      position:fixed; left:-9999px; top:0;
-      width:794px; background:#fff; color:#111;
-      font-family:'Helvetica Neue',Arial,'Hiragino Kaku Gothic ProN','Meiryo',sans-serif;
-      font-size:13px; padding:32px;
-    `;
-
     const fmtYen = (v) => v == null ? "—" : "¥" + Math.round(v).toLocaleString();
     const fmtDiff = (v) => {
       if (v == null) return "—";
@@ -1264,13 +1295,25 @@ async function exportAnalyticsPDF() {
     };
     const diffColor = (v) => v == null ? "#555" : v >= 0 ? "#1a7a3a" : "#c0392b";
 
+    // 印刷用HTMLを組み立て（既存のprint-holderパターンと同じ方式）
+    const printEl = document.createElement("div");
+    printEl.style.cssText = [
+      "width:794px",
+      "background:#fff",
+      "color:#111",
+      "font-family:'Helvetica Neue',Arial,'Hiragino Kaku Gothic ProN','Meiryo',sans-serif",
+      "font-size:13px",
+      "padding:32px",
+      "box-sizing:border-box",
+    ].join(";");
+
     // タイトル
     const title = document.createElement("h1");
     title.style.cssText = "font-size:20px;font-weight:700;margin:0 0 24px;border-bottom:2px solid #111;padding-bottom:8px;";
     title.textContent = `${y}年${m0 + 1}月 売上分析レポート`;
     printEl.appendChild(title);
 
-    // ---- セクション1: サマリー ----
+    // セクション1: サマリー
     const sec1Title = document.createElement("h2");
     sec1Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
     sec1Title.textContent = "サマリー";
@@ -1278,16 +1321,12 @@ async function exportAnalyticsPDF() {
 
     const summaryGrid = document.createElement("div");
     summaryGrid.style.cssText = "display:flex;gap:16px;margin-bottom:28px;";
-    const summaryItems = [
+    const overallDiff = curOverall != null && prevOverall != null ? curOverall - prevOverall : null;
+    for (const item of [
       { label: "今月の平均売上", value: fmtYen(curOverall), color: "#111" },
       { label: "先月の平均売上", value: fmtYen(prevOverall), color: "#111" },
-      {
-        label: "前月差",
-        value: fmtDiff(curOverall != null && prevOverall != null ? curOverall - prevOverall : null),
-        color: diffColor(curOverall != null && prevOverall != null ? curOverall - prevOverall : null),
-      },
-    ];
-    for (const item of summaryItems) {
+      { label: "前月差", value: fmtDiff(overallDiff), color: diffColor(overallDiff) },
+    ]) {
       const card = document.createElement("div");
       card.style.cssText = "flex:1;border:1px solid #ccc;border-radius:8px;padding:16px;text-align:center;";
       card.innerHTML = `<div style="font-size:11px;color:#666;margin-bottom:6px;">${item.label}</div>
@@ -1296,7 +1335,7 @@ async function exportAnalyticsPDF() {
     }
     printEl.appendChild(summaryGrid);
 
-    // ---- セクション2: 出店者別比較 ----
+    // セクション2: 出店者別比較
     const sec2Title = document.createElement("h2");
     sec2Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
     sec2Title.textContent = "出店者別 今月・先月平均比較";
@@ -1346,8 +1385,7 @@ async function exportAnalyticsPDF() {
     // curを日付でグループ化
     const byDate = new Map();
     for (const o of cur) {
-      if (!byDate.has(o.opening_date)) byDate.set(o.opening_date, []);
-      byDate.get(o.opening_date).push(o);
+      (byDate.get(o.opening_date) || byDate.set(o.opening_date, []).get(o.opening_date)).push(o);
     }
 
     if (cur.length === 0) {
@@ -1422,47 +1460,41 @@ async function exportAnalyticsPDF() {
       printEl.appendChild(calTbl);
     }
 
-    document.body.appendChild(printEl);
+    // print-holderパターンでオフスクリーンに配置し、子要素をキャプチャ
+    await loadScript(CDN.html2canvas);
+    const holder = document.createElement("div");
+    holder.className = "print-holder";
+    holder.appendChild(printEl);
+    document.body.appendChild(holder);
+    let canvas;
+    try {
+      canvas = await window.html2canvas(printEl, { scale: 2, backgroundColor: "#ffffff", logging: false });
+    } finally {
+      document.body.removeChild(holder);
+    }
 
-    // html2canvasでラスタライズ
-    const canvas = await window.html2canvas(printEl, {
-      scale: 2,
-      useCORS: true,
-      backgroundColor: "#ffffff",
-      width: printEl.scrollWidth,
-      height: printEl.scrollHeight,
-    });
-    document.body.removeChild(printEl);
+    await loadScript(CDN.jspdf);
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: "p", unit: "mm", format: "a4" });
+    const PW = doc.internal.pageSize.getWidth();
+    const PH = doc.internal.pageSize.getHeight();
+    const ML = 14, MT = 14;
+    const pageW = PW - ML * 2;
+    const pageH = PH - MT - 10;
+    const ratio = pageW / (canvas.width / 2);
 
-    const imgData = canvas.toDataURL("image/png");
-    const imgW = canvas.width;
-    const imgH = canvas.height;
-
-    // A4 (210×297mm) に収まるよう分割描画
-    const pageW = PW - ML - MR;
-    const pageH = PH - MT - 10; // bottom margin
-    const ratio = pageW / (imgW / 2); // scale: canvas is 2x
-    const scaledH = (imgH / 2) * ratio;
-
-    if (scaledH <= pageH) {
-      doc.addImage(imgData, "PNG", ML, MT, pageW, scaledH);
-    } else {
-      // 複数ページに分割
-      const pxPerPage = Math.floor((pageH / ratio) * 2); // canvas pixels per page
-      let offsetPx = 0;
-      while (offsetPx < imgH) {
-        if (offsetPx > 0) doc.addPage();
-        const sliceH = Math.min(pxPerPage, imgH - offsetPx);
-        const sliceCanvas = document.createElement("canvas");
-        sliceCanvas.width = imgW;
-        sliceCanvas.height = sliceH;
-        const ctx = sliceCanvas.getContext("2d");
-        ctx.drawImage(canvas, 0, offsetPx, imgW, sliceH, 0, 0, imgW, sliceH);
-        const sliceData = sliceCanvas.toDataURL("image/png");
-        const sliceScaledH = (sliceH / 2) * ratio;
-        doc.addImage(sliceData, "PNG", ML, MT, pageW, sliceScaledH);
-        offsetPx += sliceH;
-      }
+    // ページ分割
+    const pxPerPage = Math.floor((pageH / ratio) * 2);
+    let offsetPx = 0;
+    while (offsetPx < canvas.height) {
+      if (offsetPx > 0) doc.addPage();
+      const sliceH = Math.min(pxPerPage, canvas.height - offsetPx);
+      const sliceCanvas = document.createElement("canvas");
+      sliceCanvas.width = canvas.width;
+      sliceCanvas.height = sliceH;
+      sliceCanvas.getContext("2d").drawImage(canvas, 0, offsetPx, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+      doc.addImage(sliceCanvas.toDataURL("image/png"), "PNG", ML, MT, pageW, (sliceH / 2) * ratio);
+      offsetPx += sliceH;
     }
 
     doc.save(`アーバンネット_売上分析_${y}年${m0 + 1}月.pdf`);
