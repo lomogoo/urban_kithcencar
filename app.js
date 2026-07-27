@@ -1296,28 +1296,37 @@ async function exportAnalyticsPDF() {
     const diffColor = (v) => v == null ? "#555" : v >= 0 ? "#1a7a3a" : "#c0392b";
 
     // 印刷用HTMLを組み立て（既存のprint-holderパターンと同じ方式）
-    const printEl = document.createElement("div");
-    printEl.style.cssText = [
-      "width:794px",
-      "background:#fff",
-      "color:#111",
-      "font-family:'Helvetica Neue',Arial,'Hiragino Kaku Gothic ProN','Meiryo',sans-serif",
-      "font-size:13px",
-      "padding:32px",
-      "box-sizing:border-box",
-    ].join(";");
+    // 1ページ＝1ルート要素。ページ途中で内容が切れないよう、ページごとに個別にキャプチャする
+    const makePageEl = () => {
+      const el = document.createElement("div");
+      el.style.cssText = [
+        "width:794px",
+        "background:#fff",
+        "color:#111",
+        "font-family:'Helvetica Neue',Arial,'Hiragino Kaku Gothic ProN','Meiryo',sans-serif",
+        "font-size:13px",
+        "padding:32px",
+        "box-sizing:border-box",
+      ].join(";");
+      return el;
+    };
+    const makeTitle = () => {
+      const t = document.createElement("h1");
+      t.style.cssText = "font-size:20px;font-weight:700;margin:0 0 24px;border-bottom:2px solid #111;padding-bottom:8px;";
+      t.textContent = `${y}年${m0 + 1}月 売上分析レポート`;
+      return t;
+    };
 
-    // タイトル
-    const title = document.createElement("h1");
-    title.style.cssText = "font-size:20px;font-weight:700;margin:0 0 24px;border-bottom:2px solid #111;padding-bottom:8px;";
-    title.textContent = `${y}年${m0 + 1}月 売上分析レポート`;
-    printEl.appendChild(title);
+    // 1ページ目：サマリー＋出店者別比較 / 2ページ目：出店カレンダー
+    const page1El = makePageEl();
+    const page2El = makePageEl();
+    page1El.appendChild(makeTitle());
 
     // セクション1: サマリー
     const sec1Title = document.createElement("h2");
     sec1Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
     sec1Title.textContent = "サマリー";
-    printEl.appendChild(sec1Title);
+    page1El.appendChild(sec1Title);
 
     const summaryGrid = document.createElement("div");
     summaryGrid.style.cssText = "display:flex;gap:16px;margin-bottom:28px;";
@@ -1333,13 +1342,13 @@ async function exportAnalyticsPDF() {
         <div style="font-size:22px;font-weight:700;color:${item.color};">${item.value}</div>`;
       summaryGrid.appendChild(card);
     }
-    printEl.appendChild(summaryGrid);
+    page1El.appendChild(summaryGrid);
 
     // セクション2: 出店者別比較
     const sec2Title = document.createElement("h2");
     sec2Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
     sec2Title.textContent = "出店者別 今月・先月平均比較";
-    printEl.appendChild(sec2Title);
+    page1El.appendChild(sec2Title);
 
     const ids = new Set([...curAvg.keys(), ...prevAvg.keys()]);
     if (ids.size > 0) {
@@ -1368,19 +1377,20 @@ async function exportAnalyticsPDF() {
         tbody.appendChild(tr);
       }
       tbl.appendChild(tbody);
-      printEl.appendChild(tbl);
+      page1El.appendChild(tbl);
     } else {
       const empty = document.createElement("p");
       empty.style.cssText = "color:#888;margin-bottom:28px;";
       empty.textContent = "売上実績が入力されていません。";
-      printEl.appendChild(empty);
+      page1El.appendChild(empty);
     }
 
-    // ---- セクション3: 出店カレンダー（出店者ごとの当日売上・先月平均比較） ----
+    // ---- セクション3: 出店カレンダー（2ページ目） ----
+    page2El.appendChild(makeTitle());
     const sec3Title = document.createElement("h2");
     sec3Title.style.cssText = "font-size:14px;font-weight:700;margin:0 0 12px;";
     sec3Title.textContent = "出店カレンダー（出店者ごとの当日売上・先月平均比較）";
-    printEl.appendChild(sec3Title);
+    page2El.appendChild(sec3Title);
 
     // curを日付でグループ化
     const byDate = new Map();
@@ -1392,7 +1402,7 @@ async function exportAnalyticsPDF() {
       const empty = document.createElement("p");
       empty.style.cssText = "color:#888;";
       empty.textContent = "今月の出店記録がありません。";
-      printEl.appendChild(empty);
+      page2El.appendChild(empty);
     } else {
       const DOW_LABELS = ["日", "月", "火", "水", "木", "金", "土"];
       const firstDow = new Date(y, m0, 1).getDay();
@@ -1457,20 +1467,31 @@ async function exportAnalyticsPDF() {
       while (tr.children.length < 7) tr.appendChild(blankTd());
       tbody.appendChild(tr);
       calTbl.appendChild(tbody);
-      printEl.appendChild(calTbl);
+      page2El.appendChild(calTbl);
     }
 
-    // print-holderパターンでオフスクリーンに配置し、子要素をキャプチャ
+    // print-holderパターンでオフスクリーンに配置し、ページごとに個別キャプチャ
     await loadScript(CDN.html2canvas);
-    const holder = document.createElement("div");
-    holder.className = "print-holder";
-    holder.appendChild(printEl);
-    document.body.appendChild(holder);
-    let canvas;
-    try {
-      canvas = await window.html2canvas(printEl, { scale: 2, backgroundColor: "#ffffff", logging: false });
-    } finally {
-      document.body.removeChild(holder);
+    const renderPage = async (el) => {
+      const holder = document.createElement("div");
+      holder.className = "print-holder";
+      holder.appendChild(el);
+      document.body.appendChild(holder);
+      try {
+        return await window.html2canvas(el, { scale: 2, backgroundColor: "#ffffff", logging: false });
+      } finally {
+        document.body.removeChild(holder);
+      }
+    };
+    const canvases = [await renderPage(page1El), await renderPage(page2El)];
+
+    // ファイルサイズ対策：PNGではなくJPEGで埋め込み、5MBに収まるまで画質を段階的に下げる
+    const MAX_BYTES = 4.7 * 1024 * 1024; // PDF自体のオーバーヘッド分を差し引いた画像データの予算
+    const dataUrlBytes = (u) => Math.ceil((u.length - u.indexOf(",") - 1) * 3 / 4);
+    let images = null;
+    for (const q of [0.92, 0.85, 0.75, 0.65, 0.5]) {
+      images = canvases.map((c) => c.toDataURL("image/jpeg", q));
+      if (images.reduce((s, u) => s + dataUrlBytes(u), 0) <= MAX_BYTES) break;
     }
 
     await loadScript(CDN.jspdf);
@@ -1481,21 +1502,15 @@ async function exportAnalyticsPDF() {
     const ML = 14, MT = 14;
     const pageW = PW - ML * 2;
     const pageH = PH - MT - 10;
-    const ratio = pageW / (canvas.width / 2);
 
-    // ページ分割
-    const pxPerPage = Math.floor((pageH / ratio) * 2);
-    let offsetPx = 0;
-    while (offsetPx < canvas.height) {
-      if (offsetPx > 0) doc.addPage();
-      const sliceH = Math.min(pxPerPage, canvas.height - offsetPx);
-      const sliceCanvas = document.createElement("canvas");
-      sliceCanvas.width = canvas.width;
-      sliceCanvas.height = sliceH;
-      sliceCanvas.getContext("2d").drawImage(canvas, 0, offsetPx, canvas.width, sliceH, 0, 0, canvas.width, sliceH);
-      doc.addImage(sliceCanvas.toDataURL("image/png"), "PNG", ML, MT, pageW, (sliceH / 2) * ratio);
-      offsetPx += sliceH;
-    }
+    images.forEach((img, i) => {
+      if (i > 0) doc.addPage();
+      const c = canvases[i];
+      // 幅基準で配置し、はみ出す場合のみ高さ基準に切り替えて1ページに収める（見切れ防止）
+      let w = pageW, h = (c.height / c.width) * pageW;
+      if (h > pageH) { h = pageH; w = (c.width / c.height) * pageH; }
+      doc.addImage(img, "JPEG", ML + (pageW - w) / 2, MT, w, h);
+    });
 
     doc.save(`アーバンネット_売上分析_${y}年${m0 + 1}月.pdf`);
     toast("PDFを出力しました");
