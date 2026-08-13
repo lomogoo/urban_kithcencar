@@ -19,6 +19,9 @@ const DEFAULT_VENDORS = [
   "HOT MEAL  3*SUN*",
   "珈琲バルSTRAY CAT",
   "あんだんち＋",
+  "ウェルカム！カフェ",
+  "石窯Pizza Na_na_iro",
+  "さもりばキッチン",
 ];
 
 /* 料金ルール */

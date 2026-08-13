@@ -72,5 +72,8 @@ insert into public.vendors (name) values
   ('移動販売VEC'),
   ('HOT MEAL  3*SUN*'),
   ('珈琲バルSTRAY CAT'),
-  ('あんだんち＋')
+  ('あんだんち＋'),
+  ('ウェルカム！カフェ'),
+  ('石窯Pizza Na_na_iro'),
+  ('さもりばキッチン')
 on conflict (name) do nothing;
